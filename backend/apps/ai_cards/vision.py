@@ -59,8 +59,11 @@ Also give the image "type":
 - "box": mostly the packaging.
 Also give "color": the main colour of the product's body in one English word (black, white, silver, gray,
 gold, blue, red, green, pink, ...); use "" if it cannot be told.
+Also give "whole": false if a part of the product (or of its main parts, e.g. a soundbar's subwoofer, a TV's
+corner) is cut off by the image border, so the product runs out of the frame; true if all of it is inside.
 Reply with JSON only:
-{{"images":[{{"n":1,"verdict":"ok","type":"main","color":"black","what":"short description, 3-6 words"}}]}}"""
+{{"images":[{{"n":1,"verdict":"ok","type":"main","color":"black","whole":true,
+"what":"short description, 3-6 words"}}]}}"""
 
 
 @dataclass
@@ -73,6 +76,7 @@ class Result:
     tokens_out: int = 0
     kinds: list[str] = field(default_factory=list)  # har rasm turi: main | scene | info | box | ""
     colours: list[str] = field(default_factory=list)  # har rasmda tovar rangi (inglizcha so'z) yoki ""
+    whole: list[bool | None] = field(default_factory=list)  # False — tovar kadr chetidan kesilgan
 
 
 KINDS = ("main", "scene", "info", "box")
@@ -148,12 +152,13 @@ def _providers() -> list[str]:
     return [p for p in out if not cache.get(_COOLDOWN.format(p))]
 
 
-def _parse(text: str, n: int) -> tuple[list[bool | None], list[str], list[str], list[str]]:
+def _parse(text: str, n: int):
     data = gemini.extract_json(text)
     verdicts: list[bool | None] = [None] * n
     notes = [""] * n
     kinds = [""] * n
     colours = [""] * n
+    whole: list[bool | None] = [None] * n
     for item in data.get("images") or []:
         if not isinstance(item, dict):
             continue
@@ -168,7 +173,11 @@ def _parse(text: str, n: int) -> tuple[list[bool | None], list[str], list[str], 
             kind = str(item.get("type") or "").strip().lower()
             kinds[i] = kind if kind in KINDS else ""
             colours[i] = str(item.get("color") or item.get("colour") or "").strip().lower()[:20]
-    return verdicts, notes, kinds, colours
+            w = item.get("whole")
+            whole[i] = (
+                w if isinstance(w, bool) else {"true": True, "false": False}.get(str(w).strip().lower())
+            )
+    return verdicts, notes, kinds, colours, whole
 
 
 # --- Groq (OpenAI-mos) ---
@@ -232,7 +241,7 @@ def _groq(prompt: str, images: list[tuple[bytes, str]], *, retried: bool = False
             text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
             u = data.get("usage") or {}
             try:
-                verdicts, notes, kinds, colours = _parse(text, len(images))
+                verdicts, notes, kinds, colours, whole = _parse(text, len(images))
             except gemini.GeminiError:
                 logger.warning("Rasm ko'rigi (Groq %s): javob JSON emas: %r", model, text[:200])
                 _fail("model javobi tushunarsiz")
@@ -247,6 +256,7 @@ def _groq(prompt: str, images: list[tuple[bytes, str]], *, retried: bool = False
                 int(u.get("completion_tokens") or 0),
                 kinds,
                 colours,
+                whole,
             )
         try:
             err = r.json().get("error") or {}
@@ -304,7 +314,7 @@ def _gemini(prompt: str, images: list[tuple[bytes, str]]):
     cand = (data.get("candidates") or [{}])[0]
     text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", []))
     try:
-        verdicts, notes, kinds, colours = _parse(text, len(images))
+        verdicts, notes, kinds, colours, whole = _parse(text, len(images))
     except gemini.GeminiError:
         return None
     meta = data.get("usageMetadata") or {}
@@ -317,6 +327,7 @@ def _gemini(prompt: str, images: list[tuple[bytes, str]]):
         int(meta.get("candidatesTokenCount") or 0),
         kinds,
         colours,
+        whole,
     )
 
 
@@ -333,7 +344,9 @@ def verify(label: str, kind: str, shots: list[Shot], colour: str = "") -> Result
     if not usable:
         return None
     blank = [""] * len(shots)
-    out = Result([None] * len(shots), list(blank), kinds=list(blank), colours=list(blank))
+    out = Result(
+        [None] * len(shots), list(blank), kinds=list(blank), colours=list(blank), whole=[None] * len(shots)
+    )
     kind_text = f" Product type: {kind}." if kind else ""
     colour_text = f" Listed colour: {colour}." if colour else ""
     deadline = time.monotonic() + BUDGET
@@ -358,6 +371,7 @@ def verify(label: str, kind: str, shots: list[Shot], colour: str = "") -> Result
                         out.verdicts[i], out.notes[i] = res.verdicts[j], res.notes[j]
                         out.kinds[i] = res.kinds[j] if j < len(res.kinds) else ""
                         out.colours[i] = res.colours[j] if j < len(res.colours) else ""
+                        out.whole[i] = res.whole[j] if j < len(res.whole) else None
                 out.provider, out.model = res.provider, res.model
                 out.tokens_in += res.tokens_in
                 out.tokens_out += res.tokens_out

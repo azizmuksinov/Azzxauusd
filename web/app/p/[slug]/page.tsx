@@ -46,7 +46,9 @@ export default function ProductPage() {
   useEffect(() => {
     const el = buyRef.current;
     if (!el) return;
-    const io = new IntersectionObserver(([e]) => setBuyVisible(e.isIntersecting), { threshold: 0.2 });
+    // Panel faqat asosiy "Savatga" tugmasidan PASTGA o'tib ketganda chiqadi: sahifa boshida (galereya ko'rinib
+    // turganda, tugma hali pastda) chiqsa, galereya rasmlarini yopib qo'yardi.
+    const io = new IntersectionObserver(([e]) => setBuyVisible(e.isIntersecting || e.boundingClientRect.top > 0), { threshold: 0.2 });
     io.observe(el);
     return () => io.disconnect();
   }, [p?.id]);

@@ -221,3 +221,80 @@ def test_vision_sends_at_most_three_pictures_per_request(settings):
     finally:
         gemini._transport = None
     assert sizes == [3, 2] and res.verdicts == [True] * 5
+
+
+def test_product_running_out_of_the_frame_is_flagged_as_cut():
+    # Tovar o'ng chetga tegib turibdi (chap tomonda bo'sh joy bor) — kadrdan chiqib ketgan.
+    cut = image_quality.analyse(_bytes(product(box=(400, 200, 999, 800))))
+    assert cut.touches == "r" and cut.cut and not cut.clean
+    whole = image_quality.analyse(_bytes(product(box=(300, 200, 700, 800))))
+    assert whole.touches == "" and not whole.cut and whole.clean and whole.score > cut.score
+    # Do'kon suratni tovar bo'yicha qisib kesgan (dumaloq tovar to'rt chetga ham tegadi) — butun, kesilmagan.
+    im = Image.new("RGB", (800, 800), "white")
+    ImageDraw.Draw(im).ellipse((0, 0, 799, 799), fill=(40, 60, 90))
+    tight = image_quality.analyse(_bytes(im))
+    assert tight.touches == "trbl" and not tight.cut
+
+
+@pytest.mark.django_db
+def test_pictures_the_vision_model_sees_as_cut_off_go_last_or_are_dropped(settings):
+    """AI "tovar kadrdan chiqib ketgan" (whole=false) degan surat butun suratlar yetarli bo'lsa olinmaydi."""
+    import json
+
+    import httpx
+
+    from apps.ai_cards import gemini
+    from apps.ai_cards.image_match import Cand, Target
+    from apps.ai_cards.services import choose_images
+
+    _vision_setup(settings)
+    page, title = "https://shop.uz/p/hw-q700d", "Samsung HW-Q700D"
+    files = {
+        "https://cdn.uz/a.png": _bytes(product(box=(300, 200, 700, 800))),
+        "https://cdn.uz/b.png": _bytes(product(box=(150, 300, 850, 700))),
+        # sahna surati (fon oq emas) — kesilganini faqat AI aytadi
+        "https://cdn.uz/scene.png": _bytes(
+            product(size=(1200, 900), box=(0, 300, 700, 700), bg=(120, 160, 120))
+        ),
+    }
+
+    def handler(request):
+        url = str(request.url)
+        if url.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "qwen/qwen3.8-27b"}]})
+        if url.endswith("/chat/completions"):
+            import base64
+            import io as _io
+
+            parts = json.loads(request.content)["messages"][0]["content"][1:]
+            items = []
+            for i, part in enumerate(parts):
+                data = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                green = Image.open(_io.BytesIO(data)).convert("RGB").getpixel((5, 5))[1] < 200
+                items.append(
+                    {
+                        "n": i + 1,
+                        "verdict": "ok",
+                        "type": "scene" if green else "main",
+                        "whole": not green,
+                        "what": "x",
+                    }
+                )
+            text = json.dumps({"images": items})
+            return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": text}}]})
+        body = files.get(url)
+        return httpx.Response(200, content=body) if body else httpx.Response(404)
+
+    gemini._transport = httpx.MockTransport(handler)
+    try:
+        report = {}
+        picked, _ = choose_images(
+            Target(brand="Samsung", code="HW-Q700D", name="Samsung HW-Q700D saundbar"),
+            [Cand(u, "main", page, title) for u in files],
+            label="Samsung HW-Q700D",
+            report=report,
+        )
+    finally:
+        gemini._transport = None
+    assert "https://cdn.uz/scene.png" not in picked and len(picked) == 2
+    assert report["cut_dropped"] == 1

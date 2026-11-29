@@ -27,11 +27,19 @@ class Quality:
     sharp: float  # aniqlik (chegaralar kuchi); xira yoki kattalashtirilgan eskizda past
     score: int  # 0..100 — kattasi yaxshi
     problem: str = ""  # bo'sh emas — rasm yaramaydi (sababi o'zbekcha)
+    touches: str = ""  # oq fonda tovar tegib turgan chetlar: "t", "r", "b", "l" harflari
+
+    @property
+    def cut(self) -> bool:
+        """Tovar kadr chetidan chiqib ketgan (kesilgan) bo'lishi mumkin: oq fonda bitta chetga, ikki qo'shni
+        chetga (burchak) yoki uchta chetga tegib turibdi. Ikki qarama-qarshi chetga yoki to'rttalasiga
+        tegishi — do'kon suratni tovar bo'yicha qisib kesgani (tovar butun), kesilgan hisoblanmaydi."""
+        return bool(self.touches) and self.touches not in ("rl", "tb", "trbl")
 
     @property
     def clean(self) -> bool:
-        """Toza katalog surati: oq fonda, tovar kadrni yetarlicha to'ldirgan."""
-        return self.white_bg >= 0.85 and self.fill >= 0.12 and not self.problem
+        """Toza katalog surati: oq fonda, tovar kadrni yetarlicha to'ldirgan, kesilmagan."""
+        return self.white_bg >= 0.85 and self.fill >= 0.12 and not self.problem and not self.cut
 
 
 def _open(content: bytes):
@@ -111,10 +119,22 @@ def analyse(content: bytes) -> Quality | None:
     gray = small.convert("L")
     spread = ImageStat.Stat(gray).stddev[0]
     fill = 1.0
-    if white_bg >= 0.85:
+    touches = ""
+    # Oq fon (tovar bitta chetga tegib turgan bo'lsa, o'sha chet oq emas — shuning uchun chegara pastroq).
+    if white_bg >= 0.6:
         box = _content_box(small, (255, 255, 255), 255 - WHITE + 6)
         sw, sh = small.size
-        fill = ((box[2] - box[0]) * (box[3] - box[1]) / (sw * sh)) if box else 0.0
+        if white_bg >= 0.85:
+            fill = ((box[2] - box[0]) * (box[3] - box[1]) / (sw * sh)) if box else 0.0
+        if box:
+            near = 1  # px (256 px ga kichraytirilgan suratda)
+            sides = {
+                "t": box[1] <= near,
+                "r": box[2] >= sw - near,
+                "b": box[3] >= sh - near,
+                "l": box[0] <= near,
+            }
+            touches = "".join(k for k in "trbl" if sides[k])
     sharp = _sharpness(im)
 
     problem = ""
@@ -132,7 +152,11 @@ def analyse(content: bytes) -> Quality | None:
     score += 20 * max(0.0, min((sharp - 0.12) / 0.25, 1.0))  # aniqlik
     if ratio > 1.9:
         score -= 10  # juda cho'zinchoq — kartochkada kichik ko'rinadi
-    return Quality(w, h, round(white_bg, 2), round(fill, 2), round(sharp, 3), max(0, round(score)), problem)
+    quality = Quality(w, h, round(white_bg, 2), round(fill, 2), round(sharp, 3), 0, problem, touches)
+    if quality.cut:
+        score -= 25  # tovarning bir qismi kadrdan tashqarida
+    quality.score = max(0, round(score))
+    return quality
 
 
 def normalize(content: bytes) -> tuple[bytes, str] | None:

@@ -782,9 +782,18 @@ def choose_images(
         return sorted(items, key=order_key)
 
     if not can_see or not picked:
-        # AI ko'rmaydi — dalil kuchi bo'yicha tartib saqlanadi, faqat toza katalog surati oldinga chiqadi.
-        top = picked[:limit]
-        return [f.url for f in sorted(top, key=lambda f: not (f.quality and f.quality.clean))], warnings
+        # AI ko'rmaydi — dalil kuchi bo'yicha tartib saqlanadi: toza katalog surati oldinga, kesilganlari
+        # oxiriga (butunlari yetarli bo'lsa kesilganlari olinmaydi).
+        top = picked[: limit + 2]
+        whole_ones = [f for f in top if not (f.quality and f.quality.cut)]
+        if len(whole_ones) >= 2 and len(whole_ones) < len(top):
+            report["cut_dropped"] = report.get("cut_dropped", 0) + len(top) - len(whole_ones)
+            top = whole_ones
+        rank_of = {
+            id(f): (0 if f.quality and f.quality.clean else 2 if f.quality and f.quality.cut else 1)
+            for f in top
+        }
+        return [f.url for f in sorted(top, key=lambda f: rank_of[id(f)])][:limit], warnings
 
     # Ko'pi bilan 6 rasm (3 tadan ikki so'rov): bepul tarifda ko'ruvchi model limiti kichik. Kuchsiz dalilli
     # rasmlar ko'rsatiladi (tasdiqlanmaganlar, keyin "sahifaning asosiy rasmi"); model kodi rasmning o'z
@@ -800,6 +809,7 @@ def choose_images(
     res = verify_images(draft, label, kind, to_check, colour=listed) if to_check else None
     verdicts = dict(zip((id(f) for f in to_check), res.verdicts, strict=False)) if res else {}
     colours = dict(zip((id(f) for f in to_check), res.colours, strict=False)) if res else {}
+    whole = dict(zip((id(f) for f in to_check), res.whole, strict=False)) if res else {}
     notes = dict(zip((id(f) for f in to_check), res.notes, strict=False)) if res else {}
     kinds = dict(zip((id(f) for f in to_check), res.kinds, strict=False)) if res else {}
     if res:
@@ -844,6 +854,26 @@ def choose_images(
         elif other:
             kept = same + other
             report["colour_other"] = report.get("colour_other", 0) + len(other)
+
+    # Kesilgan surat (tovar kadrdan chiqib ketgan: reklama sahifasidagi bo'lak, qisib kesilgan sahna) —
+    # oxiriga; butun ko'ringan suratlar yetarli (≥2) bo'lsa umuman olinmaydi. AI ko'rgan bo'lsa — AI
+    # javobi, aks holda oq fondagi surat bo'yicha o'zimiz aniqlagani (tovar bitta chetga tegib turibdi).
+    def is_cut(f) -> bool:
+        if f in exempt:
+            return False
+        seen_whole = whole.get(id(f))
+        if seen_whole is not None:
+            return seen_whole is False
+        return bool(f.quality and f.quality.cut)
+
+    cut = [f for f in kept if is_cut(f)]
+    if cut:
+        intact = [f for f in kept if f not in cut]
+        if len(intact) >= 2:
+            report["cut_dropped"] = report.get("cut_dropped", 0) + len(cut)
+            kept = intact
+        else:
+            kept = intact + cut
     report["ai_removed"] += len(removed)
     report["seen"] = {u: n for u, n in report["seen"].items() if u in {f.url for f in kept[:limit]}}
     if removed:
@@ -2035,13 +2065,22 @@ def recheck_images(draft: CardDraft, result: dict) -> str:
         report["vision_error"] = vision.last_error()
         result["image_report"] = report
         return ""
-    bad = set()
-    for f, verdict, note in zip(fetched, res.verdicts, res.notes, strict=False):
+    bad, cut = set(), set()
+    for k, (f, verdict, note) in enumerate(zip(fetched, res.verdicts, res.notes, strict=False)):
         if verdict is False:
             bad.add(f.source)
         elif verdict:
             seen[f.source] = note or "ok"
-    result["images"] = [u for u in images if u not in bad]
+            if k < len(res.whole) and res.whole[k] is False:
+                cut.add(f.source)
+    left = [u for u in images if u not in bad]
+    intact = [u for u in left if u not in cut]
+    if cut and len(intact) >= 2:
+        report["cut_dropped"] = int(report.get("cut_dropped") or 0) + len([u for u in left if u in cut])
+        left = intact
+    else:
+        left = intact + [u for u in left if u in cut]
+    result["images"] = left
     report.update(vision=res.model, seen=seen, ai_removed=int(report.get("ai_removed") or 0) + len(bad))
     report.pop("vision_error", None)
     result["image_report"] = report

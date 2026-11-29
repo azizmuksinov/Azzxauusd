@@ -120,3 +120,9 @@ aniq boshqa rangdagi variant (qora ↔ oq) oxiriga suriladi, mos rangli suratlar
 Kumush/kulrang/inox hech qaysi rangga zid deb hisoblanmaydi. Bir xil rakursdagi boshqa rangli surat "takror"
 deb tashlanmaydi (`images.tone`). Ko'ruvchi AI bitta kartochkada 6 tagacha rasmni ko'radi: 3 tadan so'rov (model bitta so'rovda 3 tadan ortiq rasm
 qabul qilmaydi), 448 px.
+
+Kesilgan suratlar: tovar kadr chetidan chiqib ketgan surat (reklama sahifasidagi bo'lak, qisib kesilgan sahna)
+oxiriga suriladi, butun ko'ringan suratlar yetarli (≥2) bo'lsa olinmaydi. Ko'ruvchi AI har surat uchun `whole`
+(tovar to'liq kadr ichidami) javobini beradi; AI ko'rmagan oq fondagi suratda tovar bitta chetga, burchakka yoki
+uch chetga tegib turgani bo'yicha aniqlanadi (ikki qarama-qarshi yoki to'rt chetga tegishi — qisib kesilgan butun
+surat, kesilgan hisoblanmaydi).
