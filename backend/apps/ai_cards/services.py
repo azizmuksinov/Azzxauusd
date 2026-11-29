@@ -771,7 +771,8 @@ def choose_images(
 
     def clean_first(items: list, kinds: dict | None = None) -> list:
         """Asosiy rasm — toza katalog surati (oq fonda tovarning o'zi), ular ichida eng sifatlisi."""
-        rank = {"main": 0, "scene": 2, "box": 3, "info": 4}
+        # Asosiy rasm — tovar to'liq (to'plamning hamma qismi); faqat bitta qismi (masalan, subvufer) — keyin.
+        rank = {"main": 0, "scene": 2, "part": 3, "box": 3, "info": 4}
 
         def order_key(f):
             q = f.quality

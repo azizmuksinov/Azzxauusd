@@ -33,6 +33,15 @@ def test_clean_catalogue_shot_scores_higher_than_small_or_blurry_copies():
     assert clean.sharp > blurry.sharp
 
 
+def roundish():
+    """Boshqa shakldagi tovar (dumaloq) — "takror surat" deb birlashtirilmasligi uchun."""
+    im = Image.new("RGB", (1000, 1000), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse((150, 150, 850, 850), fill=(40, 60, 90))
+    d.ellipse((350, 350, 650, 650), fill=(200, 210, 220))
+    return im
+
+
 @pytest.mark.parametrize(
     ("image", "reason"),
     [
@@ -251,7 +260,7 @@ def test_pictures_the_vision_model_sees_as_cut_off_go_last_or_are_dropped(settin
     page, title = "https://shop.uz/p/hw-q700d", "Samsung HW-Q700D"
     files = {
         "https://cdn.uz/a.png": _bytes(product(box=(300, 200, 700, 800))),
-        "https://cdn.uz/b.png": _bytes(product(box=(150, 300, 850, 700))),
+        "https://cdn.uz/b.png": _bytes(roundish()),
         # sahna surati (fon oq emas) — kesilganini faqat AI aytadi
         "https://cdn.uz/scene.png": _bytes(
             product(size=(1200, 900), box=(0, 300, 700, 700), bg=(120, 160, 120))
@@ -298,3 +307,65 @@ def test_pictures_the_vision_model_sees_as_cut_off_go_last_or_are_dropped(settin
         gemini._transport = None
     assert "https://cdn.uz/scene.png" not in picked and len(picked) == 2
     assert report["cut_dropped"] == 1
+
+
+def test_same_product_cropped_differently_counts_as_one_picture():
+    """Bir xil surat, faqat atrofidagi bo'sh joyi boshqacha kesilgan — takror; boshqa tovar — takror emas."""
+    from apps.ai_cards.images import fingerprint, same_picture
+
+    tight = product(size=(600, 800), box=(20, 20, 580, 780))
+    roomy = Image.new("RGB", (1200, 1200), "white")
+    roomy.paste(tight.resize((450, 600)), (375, 300))
+    other = roundish()
+    a, b, c = (fingerprint(_bytes(x)) for x in (tight, roomy, other))
+    assert same_picture(a, b) and not same_picture(a, c)
+
+
+@pytest.mark.django_db
+def test_picture_showing_only_part_of_a_set_is_not_the_main_one(settings):
+    """AI "faqat bitta qismi" (type=part, masalan subvufer) degan surat butun to'plam suratidan keyin."""
+    import json
+
+    import httpx
+
+    from apps.ai_cards import gemini
+    from apps.ai_cards.image_match import Cand, Target
+    from apps.ai_cards.services import choose_images
+
+    _vision_setup(settings)
+    page, title = "https://shop.uz/p/hw-q600c", "Samsung HW-Q600C"
+    files = {
+        "https://cdn.uz/sub.png": _bytes(product(size=(1200, 1200), box=(300, 200, 900, 1000))),
+        "https://cdn.uz/set.png": _bytes(product(size=(900, 900), box=(100, 400, 800, 600))),
+    }
+
+    def handler(request):
+        url = str(request.url)
+        if url.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "qwen/qwen3.8-27b"}]})
+        if url.endswith("/chat/completions"):
+            import base64
+            import io as _io
+
+            parts = json.loads(request.content)["messages"][0]["content"][1:]
+            items = []
+            for i, part in enumerate(parts):
+                data = base64.b64decode(part["image_url"]["url"].split(",", 1)[1])
+                im = Image.open(_io.BytesIO(data))
+                kind = "part" if im.getpixel((im.width // 2, im.height // 3))[0] < 120 else "main"
+                items.append({"n": i + 1, "verdict": "ok", "type": kind, "whole": True, "what": "x"})
+            text = json.dumps({"images": items})
+            return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": text}}]})
+        body = files.get(url)
+        return httpx.Response(200, content=body) if body else httpx.Response(404)
+
+    gemini._transport = httpx.MockTransport(handler)
+    try:
+        picked, _ = choose_images(
+            Target(brand="Samsung", code="HW-Q600C", name="Samsung HW-Q600C saundbar"),
+            [Cand(u, "main", page, title) for u in files],
+            label="Samsung HW-Q600C",
+        )
+    finally:
+        gemini._transport = None
+    assert picked == ["https://cdn.uz/set.png", "https://cdn.uz/sub.png"]

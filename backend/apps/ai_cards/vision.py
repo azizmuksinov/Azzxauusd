@@ -56,7 +56,8 @@ Also give the image "type":
 - "main": the product alone on a plain (usually white) background — a clean catalogue shot;
 - "scene": the product in a room, in use, or with people;
 - "info": an image dominated by text, feature callouts, specs or several pictures combined;
-- "box": mostly the packaging.
+- "box": mostly the packaging;
+- "part": only one piece of a multi-piece product on its own (e.g. only the subwoofer of a soundbar set).
 Also give "color": the main colour of the product's body in one English word (black, white, silver, gray,
 gold, blue, red, green, pink, ...); use "" if it cannot be told.
 Also give "whole": false if a part of the product (or of its main parts, e.g. a soundbar's subwoofer, a TV's
@@ -79,7 +80,7 @@ class Result:
     whole: list[bool | None] = field(default_factory=list)  # False — tovar kadr chetidan kesilgan
 
 
-KINDS = ("main", "scene", "info", "box")
+KINDS = ("main", "scene", "info", "box", "part")
 
 
 @dataclass

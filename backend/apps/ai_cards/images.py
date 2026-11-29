@@ -98,9 +98,32 @@ class Fetched:
         return self.size[0] * self.size[1] if self.size else 0
 
 
+def _trim(flat):
+    """Bir tekis och fondagi suratdan faqat tovar qismi (atrofidagi bo'sh joysiz)."""
+    from . import image_quality
+
+    small = flat.copy()
+    small.thumbnail((256, 256))
+    w, h = small.size
+    px = small.load()
+    # Fon rangi — suratning eng chetki chizig'idan (qisib kesilgan suratda ham tovar chetga kam tegadi).
+    border = [px[x, y] for x in range(w) for y in (0, h - 1)] + [
+        px[x, y] for y in range(h) for x in (0, w - 1)
+    ]
+    bg = tuple(image_quality._median([p[i] for p in border]) for i in range(3))
+    even = sum(1 for p in border if max(abs(p[i] - bg[i]) for i in range(3)) <= 8) / len(border)
+    if min(bg) < image_quality.WHITE - 20 or even < 0.6:
+        return flat
+    box = image_quality._content_box(flat, bg, 12)
+    if not box or (box[2] - box[0]) * (box[3] - box[1]) < 0.05 * flat.width * flat.height:
+        return flat
+    return flat.crop(box)
+
+
 def fingerprint(content: bytes) -> int | None:
-    """Rasmning 64 bitli "barmoq izi" (dHash): bir xil suratning kichik/katta yoki qayta siqilgan nusxalari
-    deyarli bir xil chiqadi. Rasm o'qilmasa — None."""
+    """Rasmning 64 bitli "barmoq izi" (dHash): bir xil suratning kichik/katta, qayta siqilgan yoki atrofidagi
+    bo'sh joyi boshqacha kesilgan nusxalari deyarli bir xil chiqadi (och fonda faqat tovar qismi
+    solishtiriladi). Rasm o'qilmasa — None."""
     try:
         import io
 
@@ -110,7 +133,7 @@ def fingerprint(content: bytes) -> int | None:
             im = im.convert("RGBA")
             flat = Image.new("RGB", im.size, "white")  # shaffof fon oq deb olinadi
             flat.paste(im, mask=im.split()[-1])
-            px = list(flat.convert("L").resize((9, 8)).tobytes())
+            px = list(_trim(flat).convert("L").resize((9, 8)).tobytes())
     except Exception:  # noqa: BLE001 — buzuq yoki noma'lum turdagi fayl
         return None
     bits = 0
